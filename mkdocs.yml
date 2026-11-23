@@ -1,6 +1,6 @@
 site_name: ValleyLib
 site_description: A modern, command-based robotics library for FTC, inspired by WPILib and FTCLib.
-site_url: https://valleyx.github.io/valleyLib/
+site_url: https://docs.vcs-robotics.com
 repo_url: https://github.com/ValleyX/valleyLib
 repo_name: ValleyX/valleyLib
 edit_uri: edit/master/docs/
