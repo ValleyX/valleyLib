@@ -364,4 +364,226 @@ class StateMachineTest {
         assertFalse(scheduler.isScheduled(fsm));
         assertNull(scheduler.requiring(drive));
     }
+
+    // ------------------------------------------------------------------
+    // Enter/exit commands and strong requirements
+    // ------------------------------------------------------------------
+
+    /** A ProbeCommand that also records its lifecycle into a shared log. */
+    private static final class LoggedCommand extends ProbeCommand {
+        private final String name;
+        private final List<String> log;
+
+        LoggedCommand(String name, int finishAfter, List<String> log) {
+            super(finishAfter);
+            this.name = name;
+            this.log = log;
+        }
+
+        @Override
+        public void initialize() {
+            super.initialize();
+            log.add(name + ":init");
+        }
+
+        @Override
+        public void end(boolean interrupted) {
+            super.end(interrupted);
+            log.add(name + (interrupted ? ":interrupted" : ":done"));
+        }
+    }
+
+    @Test
+    void enterCommandFinishesBeforeStateCommandStarts() {
+        List<String> log = new ArrayList<>();
+        LoggedCommand raise = new LoggedCommand("raise", 2, log);
+        LoggedCommand score = new LoggedCommand("score", -1, log);
+
+        StateMachine<Cycle> fsm = new StateMachine<>(Cycle.SCORE)
+                .onEnter(Cycle.SCORE, () -> log.add("enter-action"))
+                .onEnter(Cycle.SCORE, raise)
+                .state(Cycle.SCORE, score);
+
+        fsm.initialize();
+        assertEquals(List.of("enter-action", "raise:init"), log);
+        assertFalse(fsm.isStateCommandFinished());
+
+        fsm.execute();
+        assertEquals(0, score.initializeCalls);
+
+        fsm.execute();
+        assertEquals(List.of("enter-action", "raise:init", "raise:done", "score:init"), log);
+    }
+
+    @Test
+    void exitCommandFinishesBeforeNextStateIsEntered() {
+        List<String> log = new ArrayList<>();
+        LoggedCommand retract = new LoggedCommand("retract", 2, log);
+        AtomicBoolean go = new AtomicBoolean(false);
+
+        StateMachine<Cycle> fsm = new StateMachine<>(Cycle.SCORE)
+                .state(Cycle.SCORE, new LoggedCommand("score", -1, log))
+                .onExit(Cycle.SCORE, () -> log.add("exit-action"))
+                .onExit(Cycle.SCORE, retract)
+                .onEnter(Cycle.INTAKE, () -> log.add("enter-intake"))
+                .state(Cycle.INTAKE, new LoggedCommand("intake", -1, log))
+                .transition(Cycle.SCORE, Cycle.INTAKE, go::get);
+
+        fsm.initialize();
+        go.set(true);
+        fsm.execute();
+
+        assertEquals(Cycle.INTAKE, fsm.getState());
+        assertEquals(List.of("score:init", "score:interrupted", "exit-action", "retract:init"), log);
+
+        fsm.execute();
+        fsm.execute();
+        assertEquals(List.of("score:init", "score:interrupted", "exit-action", "retract:init",
+                "retract:done", "enter-intake", "intake:init"), log);
+    }
+
+    @Test
+    void severalEnterCommandsRunInOrder() {
+        List<String> log = new ArrayList<>();
+
+        StateMachine<Cycle> fsm = new StateMachine<>(Cycle.SCORE)
+                .onEnter(Cycle.SCORE,
+                        new LoggedCommand("first", 1, log),
+                        new LoggedCommand("second", 1, log));
+
+        fsm.initialize();
+        fsm.execute();
+        fsm.execute();
+
+        assertEquals(List.of("first:init", "first:done", "second:init", "second:done"), log);
+        assertTrue(fsm.isStateCommandFinished());
+    }
+
+    @Test
+    void transitionOnFinishWaitsForEnterCommand() {
+        StateMachine<Cycle> fsm = new StateMachine<>(Cycle.TRANSFER)
+                .onEnter(Cycle.TRANSFER, new ProbeCommand(2))
+                .transitionOnFinish(Cycle.TRANSFER, Cycle.SCORE);
+
+        fsm.initialize();
+        fsm.execute();
+        assertEquals(Cycle.TRANSFER, fsm.getState());
+
+        fsm.execute();
+        assertEquals(Cycle.SCORE, fsm.getState());
+    }
+
+    @Test
+    void transitionDuringEnterCommandInterruptsItAndSkipsStateCommand() {
+        ProbeCommand raise = new ProbeCommand(-1);
+        ProbeCommand score = new ProbeCommand(-1);
+        AtomicBoolean abort = new AtomicBoolean(false);
+
+        StateMachine<Cycle> fsm = new StateMachine<>(Cycle.SCORE)
+                .onEnter(Cycle.SCORE, raise)
+                .state(Cycle.SCORE, score)
+                .transitionFromAny(Cycle.IDLE, abort::get);
+
+        fsm.initialize();
+        abort.set(true);
+        fsm.execute();
+
+        assertEquals(Cycle.IDLE, fsm.getState());
+        assertEquals(Boolean.TRUE, raise.lastInterrupted);
+        assertEquals(0, score.initializeCalls);
+    }
+
+    @Test
+    void terminalStateWaitsForEnterCommand() {
+        StateMachine<Cycle> fsm = new StateMachine<>(Cycle.DONE)
+                .onEnter(Cycle.DONE, new ProbeCommand(1))
+                .terminal(Cycle.DONE);
+
+        fsm.initialize();
+        assertFalse(fsm.isFinished());
+
+        fsm.execute();
+        assertTrue(fsm.isFinished());
+    }
+
+    @Test
+    void endingMachineGivesExitCommandOneCycle() {
+        AtomicBoolean stopped = new AtomicBoolean(false);
+        TestSubsystem intake = new TestSubsystem();
+        ProbeCommand longExit = new ProbeCommand(-1);
+
+        StateMachine<Cycle> fsm = new StateMachine<>(Cycle.INTAKE)
+                .state(Cycle.INTAKE, new ProbeCommand(-1))
+                .onExit(Cycle.INTAKE, intake.runOnce(() -> stopped.set(true)), longExit);
+
+        fsm.initialize();
+        fsm.end(true);
+
+        assertTrue(stopped.get());
+        assertEquals(1, longExit.initializeCalls);
+        assertEquals(Boolean.TRUE, longExit.lastInterrupted);
+    }
+
+    @Test
+    void endingMachineInterruptsUnfinishedExitCommand() {
+        ProbeCommand longExit = new ProbeCommand(-1);
+
+        StateMachine<Cycle> fsm = new StateMachine<>(Cycle.INTAKE)
+                .onExit(Cycle.INTAKE, longExit);
+
+        fsm.initialize();
+        fsm.end(true);
+
+        assertEquals(1, longExit.initializeCalls);
+        assertEquals(Boolean.TRUE, longExit.lastInterrupted);
+    }
+
+    @Test
+    void requirementsIncludeEnterAndExitCommands() {
+        TestSubsystem drive = new TestSubsystem();
+        TestSubsystem arm = new TestSubsystem();
+        TestSubsystem intake = new TestSubsystem();
+
+        StateMachine<Cycle> fsm = new StateMachine<>(Cycle.SCORE)
+                .state(Cycle.SCORE, drive.run(() -> {}))
+                .onEnter(Cycle.SCORE, arm.runOnce(() -> {}))
+                .onExit(Cycle.INTAKE, intake.runOnce(() -> {}));
+
+        assertEquals(Set.of(drive, arm, intake), fsm.getRequirements());
+    }
+
+    @Test
+    void enterCommandRequirementsInterruptOtherCommandsAndDefaults() {
+        CommandScheduler scheduler = CommandScheduler.getInstance();
+        TestSubsystem arm = new TestSubsystem();
+        Command armDefault = arm.run(() -> {});
+        arm.setDefaultCommand(armDefault);
+        scheduler.run();
+        assertTrue(scheduler.isScheduled(armDefault));
+
+        StateMachine<Cycle> fsm = new StateMachine<>(Cycle.SCORE)
+                .onEnter(Cycle.SCORE, arm.runOnce(() -> {}));
+
+        scheduler.schedule(fsm);
+        assertFalse(scheduler.isScheduled(armDefault));
+        assertEquals(fsm, scheduler.requiring(arm));
+
+        scheduler.run();
+        assertFalse(scheduler.isScheduled(armDefault));
+    }
+
+    @Test
+    void lambdasAndMethodReferencesStillResolveToRunnable() {
+        List<String> log = new ArrayList<>();
+        Runnable clear = log::clear;
+
+        StateMachine<Cycle> fsm = new StateMachine<>(Cycle.IDLE)
+                .onEnter(Cycle.IDLE, () -> log.add("enter"))
+                .onExit(Cycle.IDLE, clear);
+
+        fsm.initialize();
+        assertEquals(List.of("enter"), log);
+        fsm.end(true);
+        assertTrue(log.isEmpty());
+    }
 }

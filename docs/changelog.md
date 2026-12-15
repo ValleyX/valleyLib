@@ -2,6 +2,14 @@
 
 All notable changes to ValleyLib. Versions correspond to Git tags consumed through JitPack.
 
+## Unreleased
+
+### Added
+- **`StateMachine.onEnter(S, Command...)` / `onExit(S, Command...)`**, overloads next to the `Runnable` forms. An enter command finishes before the state's command starts. An exit command finishes before the next state is entered. Several commands run in order. Lambdas and method references still pick the `Runnable` form, so existing code compiles unchanged. See [Entry and exit actions](core/state-machines.md#entry-and-exit-actions).
+
+### Changed
+- **Strong requirements for state machines.** `StateMachine.getRequirements()` now includes enter and exit commands' requirements as well as state commands'. Scheduling a machine interrupts any other command using those subsystems, default commands included, and holds them until the machine ends.
+
 ## 2.0.0 — 2026-09-19
 
 **The first ValleyLib release for [BIOBUZZ](https://www.firstinspires.org/programs/ftc/game-and-season), the 2026-2027 FIRST Tech Challenge season.** Start the season here: 1.0.8 and earlier target the previous season's Pedro Pathing and FTC SDK.

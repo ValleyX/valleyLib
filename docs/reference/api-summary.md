@@ -60,7 +60,7 @@ A one-page index of every public type in ValleyLib, grouped by package, with lin
 
 | Type | Kind | Summary | Docs |
 | ---- | ---- | ------- | ---- |
-| `StateMachine<S extends Enum<S>>` | command | Enum-keyed finite state machine that runs as a command: per-state commands, `onEnter`/`onExit` hooks, condition/finish/timeout/global transitions, terminal states, transition listeners, `forceState`, allocation-free hot path | [State Machines](../core/state-machines.md) |
+| `StateMachine<S extends Enum<S>>` | command | Enum-keyed finite state machine that runs as a command: per-state commands, `onEnter`/`onExit` hooks (`Runnable` or `Command`, with strong requirements), condition/finish/timeout/global transitions, terminal states, transition listeners, `forceState`, allocation-free hot path | [State Machines](../core/state-machines.md) |
 | `StateMachine.TransitionListener<S>` | functional interface | `onTransition(from, to)` observer for telemetry/logging | [State Machines](../core/state-machines.md#observing-transitions) |
 
 ### `com.vcs.valleylib.core.auto`
