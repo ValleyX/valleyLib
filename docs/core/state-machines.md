@@ -17,7 +17,7 @@ An FSM has four ingredients, and each maps to something you already know:
 | ----------- | ------------ |
 | **States** | Constants of an `enum` you define (`enum Cycle { IDLE, INTAKE, TRANSFER, SCORE }`) |
 | **Behavior while in a state** | A `Command` attached with `state(S, command)` — runs every cycle while the state is active |
-| **Entry / exit actions** | `onEnter(S, action)` / `onExit(S, action)` — run once per entry/exit |
+| **Entry / exit actions** | `onEnter(S, action)` / `onExit(S, action)` — a `Runnable` or a `Command`, run once per entry/exit |
 | **Transitions** | `transition(from, to, condition)`, `transitionOnFinish(from, to)`, `transitionAfter(from, seconds, to)`, `transitionFromAny(to, condition)` |
 
 Everything else — timing, interrupting the outgoing state's command, sequencing exit/enter hooks, deciding when the machine is done — is handled for you.
@@ -59,7 +59,7 @@ The initial state is entered every time the machine is initialized (i.e., every 
 A state doesn't need a command. Command-less states are useful as **decision points** and **pass-through states** (they count as finished immediately).
 
 !!! tip "Use the subsystem factories"
-    State commands built with [`subsystem.run(...)`, `runEnd(...)`, `startEnd(...)`](subsystems.md#command-factories) carry their subsystem's requirement, and the machine's requirements are the **union** of every state command's requirements. Scheduling the machine therefore preempts anything using those subsystems (e.g., the default drive command), and cancelling the machine releases them all.
+    State commands built with [`subsystem.run(...)`, `runEnd(...)`, `startEnd(...)`](subsystems.md#command-factories) carry their subsystem's requirement, and the machine's requirements are the **union** of every state, enter, and exit command's requirements. Scheduling the machine therefore preempts anything using those subsystems (e.g., the default drive command), and cancelling the machine releases them all.
 
 ### Entry and exit actions
 
@@ -69,6 +69,28 @@ A state doesn't need a command. Command-less states are useful as **decision poi
 ```
 
 `onEnter` runs *before* the state's command is initialized; `onExit` runs *after* the state's command has ended. `onExit` also runs if the machine itself ends (finishes or is cancelled) while in that state, so it is safe for cleanup.
+
+Either hook also takes a **command**, for entry/exit work that takes time or needs a subsystem:
+
+```java
+.onEnter(Cycle.SCORE, arm.goTo(ArmPosition.HIGH))      // raise, then score
+.state(Cycle.SCORE,   claw.release())
+.onExit(Cycle.SCORE,  arm.goTo(ArmPosition.STOW))      // stow before the next state starts
+.onExit(Cycle.INTAKE, intake.runOnce(intake::stop))
+```
+
+An enter command must **finish before the state's command starts**. An exit command must **finish before the next state's enter actions run**. Pass several commands and they run in order: `onEnter(S, first, second)`. For each hook, the `Runnable` runs first and then the command. A state can have both.
+
+A transition that fires mid-sequence interrupts whatever is running and starts the new state's sequence. `transitionOnFinish` and terminal states wait for the enter command *and* the state command. `getTimeInState()` counts from the moment the transition fired.
+
+If the machine itself ends in a state with an exit command, nothing is left to drive that command, so it gets **one cycle**. It is initialized, executed once, and ended, interrupted if it hasn't finished. Instant commands like `intake.runOnce(intake::stop)` always complete. Put multi-second cleanup in the next state instead.
+
+!!! note "Lambdas still mean `Runnable`"
+    `onEnter(S, () -> ...)` and `onEnter(S, this::method)` resolve to the `Runnable` form, as before. Only an actual `Command` object (a factory result, `new ...Command()`, a `Command` variable) picks the command form.
+
+#### Strong requirements
+
+Enter and exit commands' requirements count toward the machine's, just like state commands'. Scheduling the machine therefore **interrupts every other command using any of those subsystems**, including their default commands. Those defaults stay off until the machine ends, even during states that don't touch that subsystem. A plain `Runnable` has no requirements, so code like `() -> arm.setTarget(HIGH)` can end up fighting the arm's default command. Wrap it as `arm.runOnce(() -> arm.setTarget(HIGH))` to give it the requirement.
 
 ### Transitions
 
@@ -113,17 +135,22 @@ Every scheduler cycle in which the machine is active does exactly this:
 
 ```text
 execute():
-  1. if the current state's command is running:
+  1. if a command is active (exit of the previous state, enter, or state):
         command.execute()
-        if command.isFinished():  command.end(false); mark state finished
+        if command.isFinished():
+            command.end(false)
+            start the next step: exit cmd → onEnter → enter cmd → state cmd
+            (mark the state finished once the state command is done)
   2. find the first transition whose condition is true:
         a. global transitions (transitionFromAny), in declaration order,
            skipping any whose target is the current state
         b. the current state's transitions, in declaration order
   3. if one fired:
-        interrupt the outgoing command (end(true)) if still running
-        run onExit(from)
-        enter `to`: run onEnter(to), initialize its command
+        interrupt the active command (end(true)) if still running
+        run onExit(from), then initialize from's exit command (if any)
+        enter `to`; once the exit command finishes (or right away
+            if there is none): run onEnter(to), then its enter command,
+            then its state command
         notify onTransition listeners
 ```
 
@@ -450,6 +477,7 @@ new StateMachine<>(S initial)
 // configuration (fluent, all return the machine)
 .state(S, Command)
 .onEnter(S, Runnable)             .onExit(S, Runnable)
+.onEnter(S, Command, Command...)  .onExit(S, Command, Command...)
 .transition(S from, S to, BooleanSupplier)
 .transitionOnFinish(S from, S to)
 .transitionAfter(S from, double seconds, S to)

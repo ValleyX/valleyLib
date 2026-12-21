@@ -17,17 +17,33 @@ import java.util.function.BooleanSupplier;
  * A finite state machine that runs as a {@link Command}.
  * <p>
  * States are enum constants. Each state may run a command while active and
- * may have enter/exit actions. Transitions are evaluated once per scheduler
- * cycle, after the active state's command executes, in this order:
+ * may have enter/exit actions, each given as a {@link Runnable} or a
+ * {@link Command}. Transitions are evaluated once per scheduler cycle,
+ * after the active command executes, in this order:
  * <ol>
  *   <li>global transitions ({@link #transitionFromAny}), in declaration order</li>
  *   <li>the current state's transitions, in declaration order</li>
  * </ol>
  * The first transition whose condition is true wins; at most one transition
- * happens per cycle. When a transition fires, the outgoing state's command
- * (if still running) is interrupted with {@code end(true)}, its exit action
- * runs, then the incoming state's enter action runs and its command is
- * initialized. That command starts executing on the next cycle.
+ * happens per cycle. When a transition from A to B fires, the work runs
+ * strictly in this order, each command finishing before the next starts:
+ * <ol>
+ *   <li>A's running command (if any) is interrupted with {@code end(true)}</li>
+ *   <li>A's exit {@code Runnable}, then A's exit {@code Command}</li>
+ *   <li>B's enter {@code Runnable}, then B's enter {@code Command}</li>
+ *   <li>B's state command</li>
+ * </ol>
+ * {@link #getState()} reports B as soon as the transition fires. A command
+ * started during a cycle first executes on the next cycle. If another
+ * transition fires before this sequence completes, whatever is running is
+ * interrupted and the sequence starts over from the new state.
+ * <p>
+ * <b>Requirements are strong.</b> {@link #getRequirements()} is the union of
+ * every state, enter and exit command's requirements, so scheduling the
+ * machine interrupts any other command using one of those subsystems (and
+ * keeps their default commands off them) for as long as it runs. To give a
+ * plain action requirements, pass it as a command, e.g.
+ * {@code onEnter(SCORE, arm.runOnce(arm::raise))}.
  * <p>
  * The machine finishes when it is in a {@link #terminal} state and that
  * state's command (if any) has finished. It can be decorated, bound to
@@ -63,6 +79,8 @@ public final class StateMachine<S extends Enum<S>> implements Command {
         Command command;
         Runnable onEnter;
         Runnable onExit;
+        Command enterCommand;
+        Command exitCommand;
         final List<Transition<S>> transitions = new ArrayList<>();
     }
 
@@ -75,7 +93,12 @@ public final class StateMachine<S extends Enum<S>> implements Command {
     private S current;
     private S previous;
     private StateSpec<S> currentSpec;
-    private boolean commandRunning;
+
+    /** Which part of the current state's sequence {@link #active} belongs to. */
+    private enum Phase { IDLE, EXIT, ENTER, STATE }
+
+    private Phase phase = Phase.IDLE;
+    private Command active;
     private boolean commandFinished;
     private long enterTimeNanos;
 
@@ -107,10 +130,26 @@ public final class StateMachine<S extends Enum<S>> implements Command {
 
     /**
      * Runs an action once each time {@code state} is entered, before its
-     * command is initialized.
+     * enter command and state command start.
      */
     public StateMachine<S> onEnter(S state, Runnable action) {
         spec(state).onEnter = Objects.requireNonNull(action, "action");
+        return this;
+    }
+
+    /**
+     * Runs a command each time {@code state} is entered, after its enter
+     * {@code Runnable}. The state's command starts only once this command
+     * finishes. Several commands run one after another.
+     * <p>
+     * Its requirements are added to the machine's (see the class docs), so
+     * it interrupts any other command using those subsystems.
+     * <p>
+     * A lambda or method reference still resolves to
+     * {@link #onEnter(Enum, Runnable)}.
+     */
+    public StateMachine<S> onEnter(S state, Command command, Command... andThen) {
+        spec(state).enterCommand = sequence(command, andThen);
         return this;
     }
 
@@ -120,6 +159,28 @@ public final class StateMachine<S extends Enum<S>> implements Command {
      */
     public StateMachine<S> onExit(S state, Runnable action) {
         spec(state).onExit = Objects.requireNonNull(action, "action");
+        return this;
+    }
+
+    /**
+     * Runs a command each time {@code state} is left, after its exit
+     * {@code Runnable}. The next state's enter actions and command start only
+     * once this command finishes. Several commands run one after another.
+     * <p>
+     * When the machine itself ends in {@code state}, nothing is left to
+     * drive the command, so it gets a single cycle: it is initialized,
+     * executed once, and ended (interrupted if not yet finished). Instant
+     * commands such as {@code intake.runOnce(intake::stop)} therefore always
+     * complete.
+     * <p>
+     * Its requirements are added to the machine's (see the class docs), so
+     * it interrupts any other command using those subsystems.
+     * <p>
+     * A lambda or method reference still resolves to
+     * {@link #onExit(Enum, Runnable)}.
+     */
+    public StateMachine<S> onExit(S state, Command command, Command... andThen) {
+        spec(state).exitCommand = sequence(command, andThen);
         return this;
     }
 
@@ -137,8 +198,9 @@ public final class StateMachine<S extends Enum<S>> implements Command {
 
     /**
      * Moves from {@code from} to {@code to} once the {@code from} state's
-     * command has finished. A state with no command counts as finished
-     * immediately, which makes it a pass-through state.
+     * enter command and state command have finished. A state with neither
+     * counts as finished as soon as it is entered, which makes it a
+     * pass-through state.
      */
     public StateMachine<S> transitionOnFinish(S from, S to) {
         return transition(from, to, () -> commandFinished);
@@ -167,7 +229,7 @@ public final class StateMachine<S extends Enum<S>> implements Command {
 
     /**
      * Marks states in which the machine finishes (once that state's
-     * command, if any, has finished).
+     * enter command and command, if any, have finished).
      */
     @SafeVarargs
     public final StateMachine<S> terminal(S... states) {
@@ -231,8 +293,8 @@ public final class StateMachine<S extends Enum<S>> implements Command {
     }
 
     /**
-     * @return whether the active state's command has finished (true for a
-     * state with no command)
+     * @return whether the active state's enter command and state command
+     * have both finished (true at once for a state with neither)
      */
     public boolean isStateCommandFinished() {
         return commandFinished;
@@ -246,7 +308,7 @@ public final class StateMachine<S extends Enum<S>> implements Command {
     public void forceState(S state) {
         Objects.requireNonNull(state, "state");
         if (current == null) {
-            enter(state);
+            enter(state, null);
         } else {
             moveTo(state);
         }
@@ -261,9 +323,10 @@ public final class StateMachine<S extends Enum<S>> implements Command {
         previous = null;
         current = null;
         currentSpec = null;
-        commandRunning = false;
+        phase = Phase.IDLE;
+        active = null;
         commandFinished = false;
-        enter(initialState);
+        enter(initialState, null);
     }
 
     @Override
@@ -272,15 +335,7 @@ public final class StateMachine<S extends Enum<S>> implements Command {
             return;
         }
 
-        if (commandRunning) {
-            Command command = currentSpec.command;
-            command.execute();
-            if (command.isFinished()) {
-                command.end(false);
-                commandRunning = false;
-                commandFinished = true;
-            }
-        }
+        driveActive();
 
         S next = findTransition();
         if (next != null) {
@@ -290,7 +345,7 @@ public final class StateMachine<S extends Enum<S>> implements Command {
 
     @Override
     public boolean isFinished() {
-        return current != null && terminalStates.contains(current) && !commandRunning;
+        return current != null && terminalStates.contains(current) && phase == Phase.IDLE;
     }
 
     @Override
@@ -298,12 +353,12 @@ public final class StateMachine<S extends Enum<S>> implements Command {
         if (current == null) {
             return;
         }
-        if (commandRunning) {
-            currentSpec.command.end(true);
-            commandRunning = false;
-        }
+        interruptActive();
         if (currentSpec.onExit != null) {
             currentSpec.onExit.run();
+        }
+        if (currentSpec.exitCommand != null) {
+            runSingleCycle(currentSpec.exitCommand);
         }
     }
 
@@ -317,15 +372,16 @@ public final class StateMachine<S extends Enum<S>> implements Command {
     }
 
     /**
-     * @return the union of every state command's requirements
+     * @return the union of every state, enter and exit command's
+     * requirements, so the machine holds them all while it runs
      */
     @Override
     public Set<Subsystem> getRequirements() {
         Set<Subsystem> requirements = new LinkedHashSet<>();
         for (StateSpec<S> spec : specs.values()) {
-            if (spec.command != null) {
-                requirements.addAll(spec.command.getRequirements());
-            }
+            addRequirements(requirements, spec.command);
+            addRequirements(requirements, spec.enterCommand);
+            addRequirements(requirements, spec.exitCommand);
         }
         return requirements;
     }
@@ -342,6 +398,24 @@ public final class StateMachine<S extends Enum<S>> implements Command {
             specs.put(state, spec);
         }
         return spec;
+    }
+
+    private static void addRequirements(Set<Subsystem> into, Command command) {
+        if (command != null) {
+            into.addAll(command.getRequirements());
+        }
+    }
+
+    private static Command sequence(Command first, Command... rest) {
+        Objects.requireNonNull(first, "command");
+        Objects.requireNonNull(rest, "andThen");
+        return rest.length == 0 ? first : first.andThen(rest);
+    }
+
+    private static void runSingleCycle(Command command) {
+        command.initialize();
+        command.execute();
+        command.end(!command.isFinished());
     }
 
     private static final StateSpec<?> EMPTY_SPEC = new StateSpec<>();
@@ -372,39 +446,95 @@ public final class StateMachine<S extends Enum<S>> implements Command {
 
     private void moveTo(S next) {
         S from = current;
-        exitCurrent();
-        enter(next);
+        Command pendingExit = exitCurrent();
+        enter(next, pendingExit);
         for (int i = 0; i < listeners.size(); i++) {
             listeners.get(i).onTransition(from, next);
         }
     }
 
-    private void exitCurrent() {
-        if (commandRunning) {
-            currentSpec.command.end(true);
-            commandRunning = false;
-        }
+    /** Interrupts the outgoing state and returns its exit command, if any. */
+    private Command exitCurrent() {
+        interruptActive();
         if (currentSpec.onExit != null) {
             currentSpec.onExit.run();
         }
         previous = current;
+        return currentSpec.exitCommand;
     }
 
-    private void enter(S state) {
+    private void enter(S state, Command pendingExit) {
         current = state;
         currentSpec = specOrEmpty(state);
         enterTimeNanos = RobotClock.nanos();
+        commandFinished = false;
+        if (!start(Phase.EXIT, pendingExit)) {
+            beginEnter();
+        }
+    }
+
+    private void driveActive() {
+        if (active == null) {
+            return;
+        }
+        active.execute();
+        if (active.isFinished()) {
+            active.end(false);
+            active = null;
+            advance();
+        }
+    }
+
+    private void advance() {
+        switch (phase) {
+            case EXIT:
+                beginEnter();
+                break;
+            case ENTER:
+                beginState();
+                break;
+            default:
+                finishState();
+                break;
+        }
+    }
+
+    private void beginEnter() {
         if (currentSpec.onEnter != null) {
             currentSpec.onEnter.run();
         }
-        Command command = currentSpec.command;
-        if (command != null) {
-            command.initialize();
-            commandRunning = true;
-            commandFinished = false;
-        } else {
-            commandRunning = false;
-            commandFinished = true;
+        if (!start(Phase.ENTER, currentSpec.enterCommand)) {
+            beginState();
         }
+    }
+
+    private void beginState() {
+        if (!start(Phase.STATE, currentSpec.command)) {
+            finishState();
+        }
+    }
+
+    private void finishState() {
+        phase = Phase.IDLE;
+        commandFinished = true;
+    }
+
+    /** Starts {@code command} as the active one; false if there is none. */
+    private boolean start(Phase next, Command command) {
+        if (command == null) {
+            return false;
+        }
+        phase = next;
+        active = command;
+        command.initialize();
+        return true;
+    }
+
+    private void interruptActive() {
+        if (active != null) {
+            active.end(true);
+            active = null;
+        }
+        phase = Phase.IDLE;
     }
 }

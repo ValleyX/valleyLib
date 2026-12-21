@@ -12,9 +12,17 @@ public class FinallyCommand extends CommandWrapper {
         this.action = action;
     }
 
+    /**
+     * Ends the wrapped command, then runs the action. The action runs even
+     * if the wrapped command's {@code end} throws; that exception is then
+     * rethrown.
+     */
     @Override
     protected void onEnd(boolean interrupted) {
-        super.onEnd(interrupted);
-        action.run();
+        try {
+            super.onEnd(interrupted);
+        } finally {
+            action.run();
+        }
     }
 }

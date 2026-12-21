@@ -156,8 +156,12 @@ public final class CommandScheduler {
 
             if (command.isFinished()) {
                 scheduledCommands.remove(command);
-                command.end(false);
-                release(command);
+                try {
+                    command.end(false);
+                } finally {
+                    // A throwing end() must not leave its subsystems locked.
+                    release(command);
+                }
                 for (CommandSchedulerListener listener : listeners) {
                     listener.onCommandFinished(command);
                 }
@@ -172,8 +176,11 @@ public final class CommandScheduler {
      */
     public void cancel(Command command) {
         if (scheduledCommands.remove(command)) {
-            command.end(true);
-            release(command);
+            try {
+                command.end(true);
+            } finally {
+                release(command);
+            }
             for (CommandSchedulerListener listener : listeners) {
                 listener.onCommandCanceled(command);
             }
@@ -183,17 +190,39 @@ public final class CommandScheduler {
     /**
      * Cancels all running commands.
      * Typically used when an OpMode stops.
+     * <p>
+     * Every command is ended, even if an earlier one's {@code end} throws.
+     * That way one broken cleanup can't skip another command's
+     * {@code finallyDo}, such as an auto saving its pose for TeleOp. The
+     * first exception is rethrown once all commands have ended, with any
+     * later ones attached as suppressed.
      */
     public void cancelAll() {
         List<Command> toCancel = new ArrayList<>(scheduledCommands);
+        scheduledCommands.clear();
+        requirements.clear();
+        RuntimeException failure = null;
         for (Command command : toCancel) {
-            command.end(true);
+            try {
+                command.end(true);
+            } catch (RuntimeException e) {
+                failure = collect(failure, e);
+            }
             for (CommandSchedulerListener listener : listeners) {
                 listener.onCommandCanceled(command);
             }
         }
-        scheduledCommands.clear();
-        requirements.clear();
+        if (failure != null) {
+            throw failure;
+        }
+    }
+
+    private static RuntimeException collect(RuntimeException first, RuntimeException next) {
+        if (first == null) {
+            return next;
+        }
+        first.addSuppressed(next);
+        return first;
     }
 
     /**
@@ -231,10 +260,13 @@ public final class CommandScheduler {
      * distinct robot modes. Any active command is interrupted.
      */
     public void reset() {
-        cancelAll();
-        subsystems.clear();
-        listeners.clear();
-        simulationEnabled = false;
+        try {
+            cancelAll();
+        } finally {
+            subsystems.clear();
+            listeners.clear();
+            simulationEnabled = false;
+        }
     }
 
     /**

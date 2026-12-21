@@ -62,11 +62,21 @@ public abstract class CommandOpMode extends OpMode {
         telemetryBus.update();
     }
 
+    /**
+     * Interrupts every scheduled command, so their {@code end(true)} and
+     * {@code finallyDo} actions run, then clears bindings and telemetry.
+     * <p>
+     * If you override this, call {@code super.stop()}, or your commands'
+     * cleanup (such as saving the auto's final pose) never runs.
+     */
     @Override
     public void stop() {
-        scheduler.cancelAll();
-        triggers.clear();
-        telemetryBus.clear();
+        try {
+            scheduler.cancelAll();
+        } finally {
+            triggers.clear();
+            telemetryBus.clear();
+        }
     }
 
     /**
