@@ -2,7 +2,9 @@
 
 All notable changes to ValleyLib. Versions correspond to Git tags consumed through JitPack.
 
-## Unreleased
+## 2.1.0 — 2026-12-21
+
+BIOBUZZ season, no breaking changes: upgrade from 2.0.0 by changing the version.
 
 ### Added
 - **`StateMachine.onEnter(S, Command...)` / `onExit(S, Command...)`**, overloads next to the `Runnable` forms. An enter command finishes before the state's command starts. An exit command finishes before the next state is entered. Several commands run in order. Lambdas and method references still pick the `Runnable` form, so existing code compiles unchanged. See [Entry and exit actions](core/state-machines.md#entry-and-exit-actions).

@@ -52,7 +52,8 @@ Replace `<version>` with a release tag from the table below.
 | 1.0.6   | Yes               |
 | 1.0.7   | Yes               |
 | 1.0.8   | Yes — DECODE season (Pedro Pathing 2.x, FTC SDK 11) |
-| 2.0.0   | **Yes (recommended)** — first BIOBUZZ-season release (Pedro Pathing 3.x, FTC SDK 12) |
+| 2.0.0   | Yes — first BIOBUZZ-season release (Pedro Pathing 3.x, FTC SDK 12) |
+| 2.1.0   | **Yes (recommended)** — FSM enter/exit commands; `finallyDo` cleanup survives OpMode stop |
 
 !!! warning
     Versions marked "No" fail to resolve or contain packaging defects. Always use the latest recommended release.
@@ -85,6 +86,6 @@ cd valleyLib
 ./gradlew :valleyLib-core:publishToMavenLocal :valleyLib-ftc:publishToMavenLocal
 ```
 
-Then depend on `com.vcs.valleylib:core:2.0.0` / `com.vcs.valleylib:ftc:2.0.0` with `mavenLocal()` in your repositories.
+Then depend on `com.vcs.valleylib:core:2.1.0` / `com.vcs.valleylib:ftc:2.1.0` with `mavenLocal()` in your repositories.
 
 Next up: the [Quickstart](quickstart.md).

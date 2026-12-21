@@ -50,7 +50,7 @@ dependencies {
 }
 ```
 
-*(Replace `Tag` with a release tag like `2.0.0`)*
+*(Replace `Tag` with a release tag like `2.1.0`)*
 
 | Version | Usable?           |
 | ------- | ----------------- |
@@ -63,7 +63,8 @@ dependencies {
 | 1.0.6   | Yes               |
 | 1.0.7   | Yes               |
 | 1.0.8   | Yes — DECODE season (Pedro Pathing 2.x, FTC SDK 11) |
-| 2.0.0   | Yes (recommended) — first BIOBUZZ-season release (Pedro Pathing 3.x, FTC SDK 12) |
+| 2.0.0   | Yes — first BIOBUZZ-season release (Pedro Pathing 3.x, FTC SDK 12) |
+| 2.1.0   | Yes (recommended) — FSM enter/exit commands; `finallyDo` cleanup survives OpMode stop |
 
 ## Key Features
 
